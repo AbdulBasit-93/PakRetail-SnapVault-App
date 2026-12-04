@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SnapVault | PakRetail Logistics</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+  <!-- ===== Header ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">PR</div>
+      <div>
+        <h1>SnapVault</h1>
+        <p>PakRetail Logistics - Rider Receipt Portal</p>
+      </div>
+    </div>
+
+    <!-- The badge students watch during the load test -->
+    <div class="server-badge" title="This changes when the load balancer sends you to another server">
+      <span class="dot"></span>
+      <div>
+        <small>Served by Server</small>
+        <strong>{{ server.hostname }}</strong>
+        <span class="badge-meta">{{ server.private_ip }} &middot; {{ server.az }}</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ===== Messages ===== -->
+    {% if uploaded %}
+      <div class="alert success">Uploaded <b>{{ uploaded }}</b> to S3 successfully.</div>
+    {% endif %}
+    {% if error %}
+      <div class="alert error">{{ error }}</div>
+    {% endif %}
+
+    <!-- ===== Upload card ===== -->
+    <section class="card upload-card">
+      <h2>Upload a parcel receipt</h2>
+      <p class="muted">Take a photo of the receipt and upload it. Max 10 MB. PNG, JPG, GIF or WEBP.</p>
+
+      <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data" class="upload-form">
+        <label class="drop-zone" for="receipt">
+          <span class="drop-icon">&#128247;</span>
+          <span id="file-label">Tap to choose an image</span>
+          <input type="file" id="receipt" name="receipt" accept="image/*" required>
+        </label>
+        <button type="submit" class="btn">Upload to S3</button>
+      </form>
+    </section>
+
+    <!-- ===== Gallery ===== -->
+    <section class="gallery-head">
+      <h2>Recent receipts <span class="count">{{ images|length }}</span></h2>
+      <p class="muted">Stored in private bucket <code>{{ bucket or 'not set' }}</code> ({{ region }}) - shown with 1-hour presigned links</p>
+    </section>
+
+    {% if images %}
+      <section class="grid">
+        {% for img in images %}
+          <figure class="card photo">
+            <a href="{{ img.url }}" target="_blank" rel="noopener">
+              <img src="{{ img.url }}" alt="{{ img.name }}" loading="lazy">
+            </a>
+            <figcaption>
+              <span class="name" title="{{ img.name }}">{{ img.name }}</span>
+              <span class="meta">{{ img.size_kb }} KB &middot; {{ img.uploaded }}</span>
+            </figcaption>
+          </figure>
+        {% endfor %}
+      </section>
+    {% else %}
+      <div class="card empty">No receipts yet. Upload the first one above.</div>
+    {% endif %}
+  </main>
+
+  <!-- ===== Footer ===== -->
+  <footer class="footer">
+    <span>Served by Server: <b>{{ server.hostname }}</b> / {{ server.private_ip }}</span>
+    <span>Instance: {{ server.instance_id }} &middot; AZ: {{ server.az }}</span>
+    <span>SnapVault &copy; PakRetail Logistics</span>
+  </footer>
+
+  <script>
+    // Show the chosen file name inside the upload box
+    document.getElementById('receipt').addEventListener('change', function () {
+      var label = document.getElementById('file-label');
+      label.textContent = this.files.length ? this.files[0].name : 'Tap to choose an image';
+    });
+  </script>
+</body>
+</html>
