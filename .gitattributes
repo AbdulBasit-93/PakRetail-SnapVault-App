@@ -1,0 +1,4 @@
+# Keep Linux line endings for scripts/configs (Windows git can break setup.sh with CRLF)
+*.sh   text eol=lf
+*.conf text eol=lf
+*.py   text eol=lf
