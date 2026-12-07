@@ -4,29 +4,14 @@ High-availability, auto-scaling AWS deployment of a stateless Flask app.
 Delivery riders upload parcel receipt photos from their phones; photos are stored in a **private S3 bucket** and shown in a live gallery. Every page shows **which EC2 server answered**, so you can watch the load balancer spread traffic.
 
 > Client brief: see [`docs/client-ticket.md`](docs/client-ticket.md)
+>
+> **Tech:** Python Flask · Gunicorn · Nginx · Amazon VPC · EC2 · Golden AMI · Application Load Balancer · Auto Scaling · S3 · IAM · Route 53 · CloudWatch
 
 ---
 
 ## Architecture
 
-```
- Rider's phone / browser
-          |
-          v
-   Route 53 (your free domain)  --Alias-->  Application Load Balancer  (alb-sg: 80 from 0.0.0.0/0)
-                                                   |
-                         +-------------------------+-------------------------+
-                         |                                                   |
-              Public Subnet A (ap-south-1a)                       Public Subnet B (ap-south-1b)
-              EC2 (web-sg: 80 from alb-sg)                        EC2 (web-sg: 80 from alb-sg)
-              Nginx :80 -> Gunicorn :5000 -> Flask                Nginx :80 -> Gunicorn :5000 -> Flask
-                         |            Auto Scaling Group (min 2 / desired 2 / max 5)   |
-                         +----------------------------+------------------------------+
-                                                      | IAM Role (no keys)
-                                                      v
-                                     Amazon S3 bucket (PRIVATE, Block all public access)
-                                     Gallery images = presigned URLs (valid 1 hour)
-```
+![SnapVault AWS Architecture](docs/architecture.png)
 
 | Piece | Why it is there |
 |---|---|
@@ -55,7 +40,9 @@ pakretail-snapvault-app/
 ├── deploy/
 │   ├── setup.sh         # idempotent Ubuntu setup (Nginx + Gunicorn + systemd)
 │   └── nginx.conf       # port 80 -> 127.0.0.1:5000, 10 MB uploads
-└── docs/client-ticket.md
+└── docs/
+    ├── client-ticket.md # freelance client brief
+    └── architecture.png # AWS architecture diagram
 ```
 
 ## Run locally (optional)
@@ -96,7 +83,9 @@ python app.py                 # http://localhost:5000
 2. **Route 53 → Hosted zones → Create hosted zone** → Domain name = your domain → **Public** → Create.
 3. Copy the 4 **NS** values from the hosted zone.
 4. In the DigitalPlat dashboard, open your domain → **Nameservers** → paste the 4 NS values (without the trailing dot) → Save.
-5. Check later from CloudShell: `dig +short NS <yourdomain>` → should print the 4 `awsdns` servers.
+5. Check later (PowerShell): `nslookup -type=NS <yourdomain> 8.8.8.8` → should print the 4 `awsdns` servers.
+
+> **No Route 53 on your account?** (Free plan error *"Free Tier accounts are not supported for this service"*) Register the domain with **DigitalPlat DNS** instead and add a **CNAME**: name `app` → value = your ALB DNS name. Open `http://app.<yourdomain>`. For Phase 1, an **A** record → EC2 public IP works the same way.
 
 ---
 
@@ -209,7 +198,7 @@ After creating: **Attributes → Deregistration delay = 30 s** (faster demo).
 1. Name `snapvault-asg`, template `snapvault-lt` (Latest).
 2. VPC `snapvault-vpc`, **both public subnets**.
 3. **Attach to an existing load balancer** → `snapvault-tg`. Tick **Turn on Elastic Load Balancing health checks**, grace period **60 s**.
-4. Capacity: **Desired 2, Min 2, Max 5**.
+4. Capacity: **Desired 2, Min 2, Max 5** (Free plan accounts: use **Max 3** - the default limit is 8 vCPU = 4 x t3.micro per region).
 5. Scaling: **Target tracking** → metric **Application Load Balancer request count per target** → target group `snapvault-tg` → **Target value 50** → Instance warmup **60 s**.
 6. Tick **Enable group metrics collection within CloudWatch** → Create.
 7. Add tag `Name = snapvault-asg-web`. Wait until **Target group → Targets** shows **2 healthy**.
@@ -235,17 +224,18 @@ Scale-out needs **3 minutes above target** + ~1-2 minutes to boot. Scale-in wait
 1. **ASG → Activity** tab (and **Instance management** tab)
 2. **Target group → Targets** tab
 3. **CloudWatch → Alarms** → `TargetTracking-snapvault-asg-AlarmHigh-...`
-4. **CloudShell** (2 tabs)
+4. **Load-generator EC2** (2 SSH windows) - a separate Ubuntu `t3.micro` in a public subnet, SG `loadgen-sg` with SSH 22 from My IP only. Not part of the ASG. (Or use CloudShell if your account has it.)
 
-### CloudShell tab 1 - watch which server answers
+### Window 1 - watch which server answers
 ```bash
 while true; do curl -s http://<yourdomain>/health | grep -o '"private_ip": *"[^"]*"'; sleep 1; done
 ```
 
-### CloudShell tab 2 - generate load with ApacheBench
+### Window 2 - generate load with ApacheBench
 ```bash
-sudo dnf install -y httpd-tools          # CloudShell (Amazon Linux 2023)
-# Ubuntu: sudo apt install -y apache2-utils
+sudo apt update && sudo apt install -y apache2-utils   # Ubuntu load generator
+# CloudShell (Amazon Linux): sudo dnf install -y httpd-tools
+ulimit -n 10000                                         # avoids 'Too many open files' at 200 users
 
 # Round 1 - 50 concurrent users for 3 minutes
 ab -k -c 50  -t 180 -n 10000000 http://<yourdomain>/
@@ -289,6 +279,9 @@ curl -sL https://github.com/hatoo/oha/releases/latest/download/oha-linux-amd64 -
 | Targets **unhealthy** | `web-sg` must allow HTTP 80 from `alb-sg`; check `curl localhost/health` on the server |
 | Domain does not open | NS not delegated yet: `dig +short NS <yourdomain>`; or record not an Alias to the ALB |
 | ASG does not scale | Wait 3+ minutes; metric must be ALB request count per target on `snapvault-tg` |
+| `VpcLimitExceeded` | Max 5 VPCs per region - delete old lab VPCs (keep the default VPC) |
+| ASG: *more vCPU capacity than your current vCPU limit of 8* | 8 vCPU = 4 x t3.micro per region. Delete old ASGs/servers, set **Max 3**, or request a quota increase (Service Quotas → EC2 → Running On-Demand Standard instances) |
+| Subnet AZ *invalid* | AZs must belong to your region (e.g. `ap-south-1a`, `ap-south-1b`) |
 | Targets go unhealthy under 200 users | t3.micro is saturated - use `-c 100` or set Max to 6 |
 
 Useful server commands:
